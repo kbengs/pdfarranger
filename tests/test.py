@@ -89,6 +89,7 @@ class XvfbManager:
         env["DISPLAY"] = display
         self.xvfb_proc = None
         self.dbus_proc = None
+        self.atspi_proc = None
         self.xvfb_proc = subprocess.Popen(["Xvfb", self.display])
         cmd = ["dbus-daemon", "--print-address=1", "--session"]
         self.dbus_proc = subprocess.Popen(
@@ -98,8 +99,16 @@ class XvfbManager:
         self.dbus_proc.stdout.close()
         os.environ["DISPLAY"] = display
         os.environ["DBUS_SESSION_BUS_ADDRESS"] = self.dbus_addr
+        atspi_launcher = "/usr/libexec/at-spi-bus-launcher"
+        if os.path.isfile(atspi_launcher):
+            self.atspi_proc = subprocess.Popen(
+                [atspi_launcher, "--launch-immediately"]
+            )
 
     def kill(self):
+        if self.atspi_proc is not None:
+            self.atspi_proc.kill()
+            self.atspi_proc.wait()
         if "GITHUB_ACTIONS" not in os.environ:
             # Workaround. On GHA killing dbus also kill this python process.
             # And we don't care about zombie processes on GHA
