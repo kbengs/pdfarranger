@@ -455,9 +455,50 @@ class PdfArranger(Gtk.Application):
         self.header_bar = toolbar
 
         self.window.connect("realize", self.__update_native_titlebar_theme)
+        self.window.connect("realize", self.__filter_false_unmaximize)
+        b.get_object("main_menu_button").connect("notify::popover", self.__filter_false_menu_move)
         if Adw:
             Adw.StyleManager.get_default().connect(
                 "notify::dark", self.__update_native_titlebar_theme)
+
+    def __filter_false_unmaximize(self, window):
+        """Prevent window from unmaximizing on tooltip/redraws (Windows only)."""
+        flags = 0x0003  # SWP_NOSIZE | SWP_NOMOVE
+        user32 = ctypes.windll.user32
+        self.__hook_win32_wndproc(
+            window, flags, lambda h: window.is_maximized() and user32.IsZoomed(h))
+
+    def __filter_false_menu_move(self, menu_button, _pspec):
+        """Prevent main menu popover from jumping/flickering on hover (Windows only)."""
+        flags = 0x0002  # SWP_NOMOVE
+        popover = menu_button.get_popover()
+        if popover:
+            popover.connect(
+                "realize", lambda p: self.__hook_win32_wndproc(p, flags, lambda _: p.get_mapped()))
+
+    def __hook_win32_wndproc(self, widget, flags, condition):
+        """Filter WM_WINDOWPOSCHANGING on Windows to prevent false moves/resizes."""
+        try:
+            hwnd = _win32_surface_handle(widget.get_surface())
+            user32 = ctypes.windll.user32
+            args = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+            WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, *args)
+            user32.CallWindowProcW.argtypes = [ctypes.c_void_p, *args]
+            user32.CallWindowProcW.restype = ctypes.c_ssize_t
+            user32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, WNDPROC]
+            user32.SetWindowLongPtrW.restype = ctypes.c_void_p
+            flags_offset = ctypes.sizeof(ctypes.c_void_p) * 2 + ctypes.sizeof(ctypes.c_int) * 4
+
+            def wnd_proc(h, msg, wp, lp):
+                if msg == 0x0046 and condition(h):  # 0x0046 = WM_WINDOWPOSCHANGING
+                    ctypes.c_uint.from_address(lp + flags_offset).value |= flags
+                return user32.CallWindowProcW(old_proc, h, msg, wp, lp)
+
+            widget._win32_wndproc = WNDPROC(wnd_proc)
+            old_proc = user32.SetWindowLongPtrW(hwnd, -4, widget._win32_wndproc)  # -4 = GWL_WNDPROC
+        except (OSError, AttributeError, TypeError):
+            # Only a workaround; fall back silently if the native handle is unavailable.
+            pass
 
     def __update_native_titlebar_theme(self, *_args):
         """Use a dark native title bar on Windows when the dark theme is active"""
